@@ -9,10 +9,11 @@ import {
 } from 'electron'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
-import type {
-  FloatingPlayerControlPayload,
-  FloatingPlayerOpenPayload,
-  FloatingPlayerSyncPayload
+import {
+  sanitizeMediaChapters,
+  type FloatingPlayerControlPayload,
+  type FloatingPlayerOpenPayload,
+  type FloatingPlayerSyncPayload
 } from '../../shared/ytdl-api'
 import { getAppWindowIcon } from './app-icon'
 import { state } from './app-state'
@@ -225,6 +226,29 @@ function resolveFloatingPlayerWindowTitle(opts: FloatingPlayerOpenPayload): stri
   return 'Picture in picture'
 }
 
+/**
+ * Fields the floating document actually reads.
+ * Chapters are sanitized here so a hot-swap cannot drop them or forward a bad list.
+ */
+function toFloatingPlayerInitPayload(opts: FloatingPlayerOpenPayload): FloatingPlayerOpenPayload {
+  const chapters = sanitizeMediaChapters(opts.chapters)
+  console.info(LOG, 'floating player init payload', {
+    chapters: chapters.length,
+    first: chapters[0]?.title ?? null,
+    playing: Boolean(opts.playing)
+  })
+  return {
+    url: opts.url,
+    currentTime:
+      typeof opts.currentTime === 'number' && Number.isFinite(opts.currentTime) ? opts.currentTime : 0,
+    volume: typeof opts.volume === 'number' && Number.isFinite(opts.volume) ? opts.volume : 1,
+    playing: Boolean(opts.playing),
+    displayTitle: opts.displayTitle,
+    artworkUrl: opts.artworkUrl,
+    chapters
+  }
+}
+
 function onFloatingSync(_e: IpcMainEvent, raw: unknown): void {
   try {
     const p = raw as Partial<FloatingPlayerSyncPayload>
@@ -288,14 +312,7 @@ async function handleOpenFloatingPlayer(
       const ct = opts.currentTime
       state.lastFloatingPlayerReportedTime =
         typeof ct === 'number' && Number.isFinite(ct) ? ct : 0
-      const payload: FloatingPlayerOpenPayload = {
-        url: opts.url,
-        currentTime: opts.currentTime,
-        volume: opts.volume,
-        playing: opts.playing,
-        displayTitle: opts.displayTitle,
-        artworkUrl: opts.artworkUrl
-      }
+      const payload = toFloatingPlayerInitPayload(opts)
       const winTitle = resolveFloatingPlayerWindowTitle(opts)
       try {
         win.setTitle(winTitle)
@@ -393,7 +410,8 @@ async function handleOpenFloatingPlayer(
     } else {
       throw new Error(`floating-player.html not found at ${floatingHtmlPath}`)
     }
-    state.floatingPlayerWindow.webContents.send('floating-player:init', opts)
+    const initPayload = toFloatingPlayerInitPayload(opts)
+    state.floatingPlayerWindow.webContents.send('floating-player:init', initPayload)
     try {
       state.floatingPlayerWindow.setTitle(initialTitle)
     } catch (e) {

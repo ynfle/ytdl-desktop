@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   FloatingPlayerSyncPayload,
   LibraryVideo,
+  MediaChapter,
   PlaybackSpotSnapshot,
   PodcastInfoRow
 } from '../../../shared/ytdl-api'
@@ -94,6 +95,32 @@ async function fetchPlaybackDisplayTitle(
     console.warn('[usePlayback] getEmbeddedMediaTitle threw', relPath, e)
   }
   return fallback
+}
+
+/**
+ * Chapters for the PiP window. Empty when the file and its sidecar have none.
+ * The floating document draws the split scrubber from this list.
+ */
+async function fetchMediaChaptersForRel(rel: string | null): Promise<MediaChapter[]> {
+  if (!rel) return []
+  try {
+    console.info('[usePlayback] fetching chapters for PiP', { rel })
+    const r = await window.ytdl.getMediaChapters(rel)
+    if (!r?.ok) {
+      console.warn('[usePlayback] PiP chapters failed', { rel, error: r?.error })
+      return []
+    }
+    const chapters = r.chapters ?? []
+    console.info('[usePlayback] PiP chapters ready', {
+      rel,
+      count: chapters.length,
+      first: chapters[0]?.title ?? null
+    })
+    return chapters
+  } catch (e) {
+    console.warn('[usePlayback] PiP chapters threw', { rel, err: String(e) })
+    return []
+  }
 }
 
 /**
@@ -439,12 +466,11 @@ export function usePlayback(
               urlSample: url.slice(0, 80)
             })
             void (async (): Promise<void> => {
-              const artworkUrl = await resolveFloatingArtworkUrl(
-                relPath,
-                libraryRef.current,
-                podcastRowsRef.current
-              )
-              const displayTitle = await fetchPlaybackDisplayTitle(relPath, libraryRef.current)
+              const [artworkUrl, displayTitle, chapters] = await Promise.all([
+                resolveFloatingArtworkUrl(relPath, libraryRef.current, podcastRowsRef.current),
+                fetchPlaybackDisplayTitle(relPath, libraryRef.current),
+                fetchMediaChaptersForRel(relPath)
+              ])
               try {
                 const openR = await window.ytdl.openFloatingPlayer({
                   url,
@@ -453,6 +479,7 @@ export function usePlayback(
                   playing: true,
                   displayTitle,
                   artworkUrl,
+                  chapters,
                   reuseExisting: true
                 })
                 if (!openR || typeof openR !== 'object' || !('ok' in openR) || !openR.ok) {
@@ -468,7 +495,8 @@ export function usePlayback(
                 setFloatingSync(null)
                 setFloatingPlayerActive(true)
                 console.log('[usePlayback] floating PiP next track window ready', {
-                  hasArtwork: Boolean(artworkUrl)
+                  hasArtwork: Boolean(artworkUrl),
+                  chapters: chapters.length
                 })
               } catch (e) {
                 appendLog(`[ui] floating player IPC (next track): ${String(e)}\n`)
@@ -1007,14 +1035,15 @@ export function usePlayback(
       let pipWin: Window | null = null
       try {
         console.log('[usePlayback] enterPip: opening document PiP window')
-        pipWin = await dpp!.requestWindow({ width: 560, height: 380 })
+        pipWin = await dpp!.requestWindow({ width: 560, height: 460 })
         docPipSlotParentRef.current = slotParent
         setDocumentPipActive(true)
         docPipUnmountRef.current = mountDocumentPipChrome(pipWin, v, {
           onRequestClose: () => {
             console.log('[usePlayback] document PiP: Close control')
             pipWin?.close()
-          }
+          },
+          loadChapters: () => fetchMediaChaptersForRel(currentRelRef.current)
         })
         const onLeave = (): void => {
           console.log('[usePlayback] document PiP: leave event')
@@ -1046,20 +1075,19 @@ export function usePlayback(
       }
       const wasPlaying = !v.paused
       v.pause()
-      const relForArt = currentRelRef.current
-      const artworkUrl =
-        relForArt != null
-          ? await resolveFloatingArtworkUrl(relForArt, libraryRef.current, podcastRowsRef.current)
-          : null
-      const relForTitle = currentRelRef.current
-      const displayTitle =
-        relForTitle != null
-          ? await fetchPlaybackDisplayTitle(relForTitle, libraryRef.current)
-          : undefined
+      const rel = currentRelRef.current
+      const [artworkUrl, displayTitle, chapters] = await Promise.all([
+        rel != null
+          ? resolveFloatingArtworkUrl(rel, libraryRef.current, podcastRowsRef.current)
+          : Promise.resolve(null),
+        rel != null ? fetchPlaybackDisplayTitle(rel, libraryRef.current) : Promise.resolve(undefined),
+        fetchMediaChaptersForRel(rel)
+      ])
       console.log('[usePlayback] enterPip: opening Electron floating player (seek controls)', {
         urlSample: url.slice(0, 80),
         hasArtwork: Boolean(artworkUrl),
-        displayTitle: displayTitle ?? null
+        displayTitle: displayTitle ?? null,
+        chapters: chapters.length
       })
       try {
         const r = await window.ytdl.openFloatingPlayer({
@@ -1068,7 +1096,8 @@ export function usePlayback(
           volume: v.volume,
           playing: wasPlaying,
           displayTitle,
-          artworkUrl
+          artworkUrl,
+          chapters
         })
         if (!r || typeof r !== 'object' || !('ok' in r) || !r.ok) {
           const err =

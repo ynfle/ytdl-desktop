@@ -105,10 +105,54 @@ export type FloatingPlayerOpenPayload = {
   /** Episode sidecar or podcast show cover (loopback URLs); shown when audio has no video track. */
   artworkUrl?: string | null
   /**
+   * Chapter markers for this file. The floating window draws the split scrubber and chapter
+   * menu from this list. Empty or omitted means a plain seek bar.
+   */
+  chapters?: MediaChapter[]
+  /**
    * Electron: hot-swap media in the existing floating `BrowserWindow` instead of closing and
    * creating a new one (keeps on-screen position). Ignored if no window exists; full open then.
    */
   reuseExisting?: boolean
+}
+
+/** Drop malformed chapter rows before they are sent to a PiP window. */
+const PIP_MAX_CHAPTERS = 500
+/** Ignore chapter starts past this; timescale mix-ups show up as multi-day offsets. */
+const PIP_MAX_CHAPTER_START_SEC = 48 * 60 * 60
+
+/**
+ * Keep only finite, titled chapter rows.
+ * The main process already normalizes chapters; this is the last check before the PiP document renders them.
+ */
+export function sanitizeMediaChapters(raw: unknown): MediaChapter[] {
+  if (!Array.isArray(raw)) return []
+  const out: MediaChapter[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<MediaChapter>
+    const startSec = rec.startSec
+    const title = rec.title
+    if (
+      typeof startSec !== 'number' ||
+      !Number.isFinite(startSec) ||
+      startSec < 0 ||
+      startSec > PIP_MAX_CHAPTER_START_SEC
+    ) {
+      continue
+    }
+    if (typeof title !== 'string') continue
+    const trimmed = title.trim()
+    if (!trimmed) continue
+    const end = rec.endSec
+    const endSec =
+      typeof end === 'number' && Number.isFinite(end) && end > startSec && end <= PIP_MAX_CHAPTER_START_SEC
+        ? end
+        : null
+    out.push({ startSec, endSec, title: trimmed.slice(0, 400) })
+    if (out.length >= PIP_MAX_CHAPTERS) break
+  }
+  return out
 }
 
 /** Main window receives this when the user closes the floating player (not when the track ends). */

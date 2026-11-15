@@ -84,6 +84,8 @@
 
       /* ── Controls chrome ── */
       .controls {
+        position: relative;
+        z-index: 2;
         flex-shrink: 0;
         display: flex;
         flex-direction: column;
@@ -178,6 +180,18 @@
         opacity: 0.3;
         cursor: not-allowed;
       }
+      #timeline[hidden] {
+        display: none !important;
+      }
+
+      /* Range and chapter bar share this slot; only one is visible. */
+      .seek-slot {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        position: relative;
+      }
 
       /* ── Buttons bar ── */
       .bar {
@@ -238,9 +252,13 @@
       <video id="v" playsinline></video>
     </div>
     <div class="controls">
+      <!-- Current chapter. Hidden until the open payload includes a chapter list. -->
+      <div id="chapterRow" hidden></div>
       <div class="timeline-row" title="Seek">
         <span class="time" id="tCur">0:00</span>
-        <input type="range" id="timeline" min="0" max="0" step="any" value="0" disabled aria-label="Playback position" />
+        <div class="seek-slot">
+          <input type="range" id="timeline" min="0" max="0" step="any" value="0" disabled aria-label="Playback position" />
+        </div>
         <span class="time" id="tDur">0:00</span>
       </div>
       <div class="bar">
@@ -250,382 +268,7 @@
         <button type="button" id="bClose" title="Close" aria-label="Close player">Close</button>
       </div>
     </div>
-    <script>
-      ;(function () {
-        const SEEK = 10
-        const v = document.getElementById('v')
-        const timeline = document.getElementById('timeline')
-        const tCur = document.getElementById('tCur')
-        const tDur = document.getElementById('tDur')
-        const bBack = document.getElementById('bBack')
-        const bPlay = document.getElementById('bPlay')
-        const bFwd = document.getElementById('bFwd')
-        const bClose = document.getElementById('bClose')
-        const art = document.getElementById('art')
-        if (!v || !timeline || !tCur || !tDur || !bBack || !bPlay || !bFwd || !bClose) return
-
-        /** While true, ignore `timeupdate` for slider position (user is scrubbing). */
-        var scrubbing = false
-
-        function formatTime(sec) {
-          if (!isFinite(sec) || sec < 0) return '0:00'
-          var s = Math.floor(sec % 60)
-          var m = Math.floor((sec / 60) % 60)
-          var h = Math.floor(sec / 3600)
-          var pad = function (n) {
-            return (n < 10 ? '0' : '') + n
-          }
-          if (h > 0) return h + ':' + pad(m) + ':' + pad(s)
-          return m + ':' + pad(s)
-        }
-
-        function durationUsable() {
-          var d = v.duration
-          return d > 0 && isFinite(d)
-        }
-
-        /** Update timeline fill gradient to show progress. */
-        function updateTimelineFill() {
-          if (!durationUsable()) {
-            timeline.style.background = 'var(--border-bright)'
-            return
-          }
-          var pct = (parseFloat(timeline.value) / parseFloat(timeline.max)) * 100
-          if (!isFinite(pct)) pct = 0
-          timeline.style.background =
-            'linear-gradient(to right, var(--accent) ' + pct + '%, var(--border-bright) ' + pct + '%)'
-        }
-
-        /** Sync timeline labels + range from `<video>` (skipped during scrub). */
-        function refreshTimelineFromVideo() {
-          if (scrubbing) return
-          var d = v.duration
-          var ok = durationUsable()
-          timeline.disabled = !ok
-          if (ok) {
-            timeline.max = String(d)
-            timeline.value = String(Math.min(Math.max(0, v.currentTime), d))
-          } else {
-            timeline.max = '0'
-            timeline.value = '0'
-          }
-          tCur.textContent = formatTime(v.currentTime)
-          tDur.textContent = ok ? formatTime(d) : '\u2014'
-          updateTimelineFill()
-        }
-
-        function beginScrub() {
-          if (scrubbing || !durationUsable()) return
-          scrubbing = true
-          console.log('[floating-player] timeline scrub start', { t: v.currentTime, d: v.duration })
-        }
-
-        function endScrub() {
-          if (!scrubbing) return
-          scrubbing = false
-          refreshTimelineFromVideo()
-          sendProgressSync(true)
-          console.log('[floating-player] timeline scrub end', { t: v.currentTime })
-        }
-
-        timeline.addEventListener('pointerdown', function (e) {
-          if (timeline.disabled) return
-          if (e.pointerType === 'mouse' && e.button !== 0) return
-          beginScrub()
-          if (!scrubbing) return
-          try {
-            timeline.setPointerCapture(e.pointerId)
-          } catch (err) {
-            console.warn('[floating-player] setPointerCapture failed', err)
-          }
-        })
-        timeline.addEventListener('pointerup', function (e) {
-          try {
-            if (timeline.hasPointerCapture(e.pointerId)) {
-              timeline.releasePointerCapture(e.pointerId)
-            }
-          } catch (err) {
-            /* release without capture can throw */
-          }
-          endScrub()
-        })
-        timeline.addEventListener('lostpointercapture', function () {
-          endScrub()
-        })
-        timeline.addEventListener('input', function () {
-          if (!durationUsable()) return
-          var t = parseFloat(timeline.value)
-          if (!isFinite(t)) return
-          v.currentTime = Math.min(Math.max(0, t), v.duration)
-          tCur.textContent = formatTime(v.currentTime)
-          updateTimelineFill()
-        })
-        timeline.addEventListener('change', function () {
-          endScrub()
-        })
-        window.addEventListener('pointercancel', function () {
-          endScrub()
-        })
-        window.addEventListener('pointerup', function () {
-          endScrub()
-        })
-
-        function updatePlayLabel() {
-          bPlay.textContent = v.paused ? 'Play' : 'Pause'
-          // Keep the accessible name in step with the visible label.
-          bPlay.setAttribute('aria-label', v.paused ? 'Play' : 'Pause')
-        }
-
-        /** Shared by the Play button, Space, and main-window IPC `togglePlay`. */
-        function togglePlayPause() {
-          if (v.paused) {
-            void v.play().catch(function (e) {
-              console.warn('[floating-player] togglePlay play failed', e)
-            })
-          } else {
-            v.pause()
-          }
-          updatePlayLabel()
-          refreshTimelineFromVideo()
-          sendProgressSync(true)
-          console.log('[floating-player] togglePlayPause', { paused: v.paused })
-        }
-
-        /** Push timeline to main window (main <video> is frozen while this window plays). */
-        var syncThrottleMs = 250
-        var lastSyncSent = 0
-        function sendProgressSync(force) {
-          var now = Date.now()
-          if (!force && now - lastSyncSent < syncThrottleMs) return
-          lastSyncSent = now
-          var dur = v.duration
-          window.floatingPlayer.syncProgress({
-            currentTime: v.currentTime,
-            duration: dur > 0 && !isNaN(dur) ? dur : 0,
-            playing: !v.paused
-          })
-        }
-
-        /** Main window transport bar → this window (Electron IPC). */
-        window.floatingPlayer.onControl(function (cmd) {
-          console.log('[floating-player] IPC control', cmd)
-          if (cmd.action === 'seek') {
-            var d = v.duration
-            var t = cmd.currentTime
-            if (d > 0 && !isNaN(d)) t = Math.max(0, Math.min(d, t))
-            else t = Math.max(0, t)
-            v.currentTime = t
-            refreshTimelineFromVideo()
-            updatePlayLabel()
-            sendProgressSync(true)
-            return
-          }
-          if (cmd.action === 'play') {
-            void v.play().catch(function (e) {
-              console.warn('[floating-player] IPC play', e)
-            })
-            updatePlayLabel()
-            sendProgressSync(true)
-            return
-          }
-          if (cmd.action === 'pause') {
-            v.pause()
-            updatePlayLabel()
-            sendProgressSync(true)
-            return
-          }
-          if (cmd.action === 'togglePlay') {
-            togglePlayPause()
-            return
-          }
-          if (cmd.action === 'release') {
-            console.log('[floating-player] release media src before file delete')
-            v.pause()
-            v.removeAttribute('src')
-            v.load()
-          }
-        })
-
-        /** Abort per-track listeners so hot-swap does not double-fire `ended` from the same video element. */
-        var perTrackAborter = null
-
-        function applyPayload(p) {
-          if (perTrackAborter) {
-            perTrackAborter.abort()
-          }
-          perTrackAborter = new AbortController()
-          var signal = perTrackAborter.signal
-          var docTitle =
-            p && typeof p.displayTitle === 'string' && p.displayTitle.trim()
-              ? p.displayTitle.trim()
-              : 'Picture in picture'
-          document.title = docTitle
-          console.log('[floating-player] init / hot-swap', {
-            urlLen: p && p.url ? p.url.length : 0,
-            t: p.currentTime,
-            playing: p.playing,
-            hasArtwork: Boolean(p.artworkUrl),
-            displayTitle: docTitle.slice(0, 80)
-          })
-          v.volume = typeof p.volume === 'number' ? p.volume : 1
-          v.poster = typeof p.artworkUrl === 'string' ? p.artworkUrl : ''
-
-          function syncArtworkLayer() {
-            if (!art) return
-            var url = typeof p.artworkUrl === 'string' ? p.artworkUrl : ''
-            if (!url) {
-              art.style.display = 'none'
-              art.removeAttribute('src')
-              v.classList.remove('floating-audio-only')
-              return
-            }
-            var hasVideo = v.videoWidth > 0 && v.videoHeight > 0
-            if (hasVideo) {
-              art.style.display = 'none'
-              v.classList.remove('floating-audio-only')
-              console.log('[floating-player] artwork hidden (video track)', {
-                videoWidth: v.videoWidth,
-                videoHeight: v.videoHeight
-              })
-            } else {
-              if (art.src !== url) art.src = url
-              art.style.display = 'block'
-              v.classList.add('floating-audio-only')
-              console.log('[floating-player] artwork shown (audio-only or pending)', {
-                videoWidth: v.videoWidth,
-                videoHeight: v.videoHeight
-              })
-            }
-          }
-
-          if (p.artworkUrl && art) {
-            art.src = p.artworkUrl
-            art.style.display = 'block'
-            v.classList.add('floating-audio-only')
-          } else if (art) {
-            art.removeAttribute('src')
-            art.style.display = 'none'
-            v.classList.remove('floating-audio-only')
-          }
-
-          v.src = p.url
-          function onMeta() {
-            document.title = docTitle
-            try {
-              v.currentTime = Math.min(
-                Math.max(0, p.currentTime),
-                v.duration > 0 ? v.duration : p.currentTime
-              )
-            } catch (e) {
-              console.warn('[floating-player] seek after metadata', e)
-            }
-            if (p.playing) void v.play().catch((e) => console.warn('[floating-player] play', e))
-            else v.pause()
-            updatePlayLabel()
-            refreshTimelineFromVideo()
-            sendProgressSync(true)
-            syncArtworkLayer()
-          }
-          v.addEventListener('loadedmetadata', onMeta, { once: true, signal: signal })
-          v.addEventListener('resize', syncArtworkLayer, { signal: signal })
-          v.addEventListener(
-            'error',
-            function onVideoError() {
-              var msg = v.error ? 'code ' + v.error.code : 'unknown'
-              window.floatingPlayer.error('video error ' + msg)
-            },
-            { signal: signal }
-          )
-          v.addEventListener(
-            'ended',
-            function onVideoEnded() {
-              window.floatingPlayer.ended()
-            },
-            { signal: signal }
-          )
-          v.addEventListener(
-            'timeupdate',
-            function onTimeupdate() {
-              refreshTimelineFromVideo()
-              sendProgressSync(false)
-            },
-            { signal: signal }
-          )
-          v.addEventListener(
-            'seeked',
-            function onSeeked() {
-              refreshTimelineFromVideo()
-              sendProgressSync(true)
-            },
-            { signal: signal }
-          )
-          v.addEventListener(
-            'durationchange',
-            function onDurationchange() {
-              console.log('[floating-player] durationchange', { d: v.duration })
-              refreshTimelineFromVideo()
-            },
-            { signal: signal }
-          )
-        }
-
-        window.floatingPlayer.onInit(applyPayload)
-
-        bBack.onclick = function () {
-          v.currentTime = Math.max(0, v.currentTime - SEEK)
-          refreshTimelineFromVideo()
-          sendProgressSync(true)
-        }
-        bFwd.onclick = function () {
-          var d = v.duration
-          if (d > 0 && !isNaN(d)) v.currentTime = Math.min(d, v.currentTime + SEEK)
-          else v.currentTime = v.currentTime + SEEK
-          refreshTimelineFromVideo()
-          sendProgressSync(true)
-        }
-        bPlay.onclick = function () {
-          togglePlayPause()
-        }
-
-        /**
-         * Space play/pause while this BrowserWindow is focused.
-         * Capture + preventDefault so a focused button does not also activate.
-         */
-        window.addEventListener(
-          'keydown',
-          function (e) {
-            if (e.repeat) return
-            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
-            var isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar'
-            if (!isSpace) return
-            e.preventDefault()
-            console.log('[floating-player] keyboard Space → togglePlayPause', { paused: v.paused })
-            togglePlayPause()
-          },
-          true
-        )
-        bClose.onclick = function () {
-          window.floatingPlayer.closing(v.currentTime)
-          window.close()
-        }
-
-        v.addEventListener('play', function () {
-          updatePlayLabel()
-          sendProgressSync(true)
-        })
-        v.addEventListener('pause', function () {
-          updatePlayLabel()
-          sendProgressSync(true)
-        })
-
-        window.addEventListener('beforeunload', function () {
-          try {
-            window.floatingPlayer.closing(v.currentTime)
-          } catch (e) {
-            /* ignore */
-          }
-        })
-      })()
-    </script>
+    <script type="module" src="./floating-player.ts"></script>
   </body>
 </html>
+
