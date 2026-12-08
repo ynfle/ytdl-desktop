@@ -461,7 +461,7 @@ export default function App(): React.ReactElement {
         onVideoPauseOrSeeked={playback.onVideoPauseOrSeeked}
         documentPipActive={playback.documentPipActive || playback.floatingPlayerActive}
         floatingPlayerActive={playback.floatingPlayerActive}
-        floatingSync={playback.floatingSync}
+        floatingSyncStore={playback.floatingSyncStore}
         onFloatingSeek={playback.floatingSeek}
         onFloatingTogglePlay={playback.floatingTogglePlay}
         posterUrl={displayArtworkUrl}

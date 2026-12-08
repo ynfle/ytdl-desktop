@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Play, Pause, Square, PictureInPicture2, SkipForward, ListMusic, Music2 } from 'lucide-react'
 import { motion } from 'motion/react'
 import type { FloatingPlayerSyncPayload, MediaChapter } from '../../../shared/ytdl-api'
+import { formatPlaybackRate, PLAYBACK_RATES, sanitizePlaybackRate } from '../../../shared/ytdl-api'
+import { useValueStore, type ValueStore } from '../lib/value-store'
 import { TransportThumb } from './MediaThumbSlot'
 import { activeMediaChapter, ChapterListButton, ChapterScrubber } from './PlayerChapters'
 
@@ -13,6 +15,84 @@ const VIDEO_ASIDE_MIN_PX = 220
 const MAIN_COLUMN_MIN_PX = 260
 /** Upper cap matching the previous `min(..., 520px)` layout. */
 const VIDEO_ASIDE_DEFAULT_CAP_PX = 520
+
+/** localStorage key for the chosen playback speed (applies to every track). */
+const PLAYBACK_RATE_STORAGE_KEY = 'ytdl.playbackRate'
+
+function readStoredPlaybackRate(): number {
+  try {
+    const raw = localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY)
+    return raw == null ? 1 : sanitizePlaybackRate(Number(raw))
+  } catch {
+    return 1
+  }
+}
+
+function persistPlaybackRate(rate: number): void {
+  try {
+    localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(rate))
+  } catch (err) {
+    console.warn('[Player] playback rate persist failed', err)
+  }
+}
+
+/**
+ * One speed shared by the inline `<video>` and the floating PiP window.
+ * The main element always carries the speed (defaultPlaybackRate survives `src` changes), so
+ * opening or hot-swapping PiP reads it from there. A speed picked in PiP comes back on sync.
+ */
+function usePlaybackRate(
+  videoRef: React.RefObject<HTMLVideoElement | null>,
+  currentRel: string | null,
+  floatingSync: FloatingPlayerSyncPayload | null,
+  remoteFloatingTransport: boolean
+): { rate: number; changeRate: (rate: number) => void; reapplyRate: () => void } {
+  const [rate, setRate] = useState(readStoredPlaybackRate)
+  const rateRef = useRef(rate)
+  rateRef.current = rate
+
+  const reapplyRate = useCallback(() => {
+    const v = videoRef.current
+    if (!v) return
+    v.defaultPlaybackRate = rateRef.current
+    v.playbackRate = rateRef.current
+  }, [videoRef])
+
+  useEffect(() => {
+    reapplyRate()
+  }, [rate, currentRel, reapplyRate])
+
+  const changeRate = useCallback(
+    (raw: number) => {
+      const next = sanitizePlaybackRate(raw)
+      setRate(next)
+      persistPlaybackRate(next)
+      console.info('[Player] playback rate changed', { rate: next, floating: remoteFloatingTransport })
+      if (remoteFloatingTransport) {
+        void window.ytdl.controlFloatingPlayer({ action: 'setRate', playbackRate: next }).then((r) => {
+          if (!r.ok) console.warn('[Player] controlFloatingPlayer setRate', r.error)
+        })
+      }
+    },
+    [remoteFloatingTransport]
+  )
+
+  // Adopt a speed picked in the PiP window. Only react when the synced value *changes*, so an
+  // in-flight sync carrying the old speed cannot undo a change made here.
+  const lastSyncRateRef = useRef<number | null>(null)
+  const syncRate = floatingSync ? sanitizePlaybackRate(floatingSync.playbackRate) : null
+  useLayoutEffect(() => {
+    const prev = lastSyncRateRef.current
+    lastSyncRateRef.current = syncRate
+    if (syncRate == null || prev == null || syncRate === prev) return
+    if (syncRate === rateRef.current) return
+    console.info('[Player] playback rate adopted from floating PiP', { rate: syncRate })
+    setRate(syncRate)
+    persistPlaybackRate(syncRate)
+  }, [syncRate])
+
+  return { rate, changeRate, reapplyRate }
+}
 
 function maxVideoAsideWidth(): number {
   if (typeof window === 'undefined') return VIDEO_ASIDE_DEFAULT_CAP_PX
@@ -243,7 +323,7 @@ export type PlayerProps = {
   /** Electron floating PiP window is open (timeline may lag until first `floatingSync`). */
   floatingPlayerActive: boolean
   /** Electron floating PiP: timeline + play state (main `<video>` is paused; avoid driving it from the bar). */
-  floatingSync: FloatingPlayerSyncPayload | null
+  floatingSyncStore: ValueStore<FloatingPlayerSyncPayload | null>
   /** Route transport to floating `<video>` via IPC. */
   onFloatingSeek: (t: number) => void
   onFloatingTogglePlay: () => void
@@ -287,7 +367,7 @@ function usePlayerChrome({
   onVideoPauseOrSeeked,
   documentPipActive,
   floatingPlayerActive,
-  floatingSync,
+  floatingSyncStore,
   onFloatingSeek,
   onFloatingTogglePlay,
   posterUrl
@@ -296,6 +376,8 @@ function usePlayerChrome({
   transportBar: React.ReactElement
   collapseVideoAside: boolean
 } {
+  // Subscribed here so PiP progress re-renders the transport bar only (children keep their identity).
+  const floatingSync = useValueStore(floatingSyncStore)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [isPaused, setIsPaused] = useState(true)
@@ -361,6 +443,12 @@ function usePlayerChrome({
   const trackLabel = currentDisplayTitle
   /** Electron floating PiP: transport drives child window, not the paused main `<video>`. */
   const remoteFloatingTransport = Boolean(floatingPlayerActive || floatingSync)
+  const { rate, changeRate, reapplyRate } = usePlaybackRate(
+    videoRef,
+    currentRel,
+    floatingSync,
+    remoteFloatingTransport
+  )
 
   const handleTimeUpdate = useCallback(() => {
     onVideoTimeUpdate()
@@ -391,6 +479,7 @@ function usePlayerChrome({
     const v = videoRef.current
     if (!v) return
     setDuration(v.duration || 0)
+    reapplyRate()
     const ok = v.videoWidth > 0 && v.videoHeight > 0
     setHasVideoFrame(ok)
     console.info('[Player] video pane: loadedmetadata', {
@@ -398,7 +487,7 @@ function usePlayerChrome({
       videoWidth: v.videoWidth,
       videoHeight: v.videoHeight
     })
-  }, [videoRef])
+  }, [videoRef, reapplyRate])
 
   const seekTo = useCallback(
     (t: number) => {
@@ -592,6 +681,23 @@ function usePlayerChrome({
 
       {/* Right controls */}
       <div className="flex shrink-0 items-center gap-1">
+        <select
+          value={String(rate)}
+          onChange={(e) => {
+            changeRate(Number.parseFloat(e.target.value))
+            // Space is ignored while a <select> has focus; hand it back to play/pause.
+            e.currentTarget.blur()
+          }}
+          className={`h-8 cursor-pointer rounded-full border border-transparent bg-transparent px-2 font-mono text-[11px] tabular-nums transition-colors [color-scheme:dark] hover:bg-surface-raised/50 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${rate !== 1 ? 'text-accent' : 'text-text-muted'}`}
+          title="Playback speed"
+          aria-label="Playback speed"
+        >
+          {PLAYBACK_RATES.map((r) => (
+            <option key={r} value={String(r)} className="bg-surface text-text">
+              {formatPlaybackRate(r)}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           onClick={onPip}

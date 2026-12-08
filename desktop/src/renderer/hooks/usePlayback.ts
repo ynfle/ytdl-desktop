@@ -7,6 +7,7 @@ import type {
   PodcastInfoRow
 } from '../../../shared/ytdl-api'
 import { mountDocumentPipChrome } from '../lib/documentPipChrome'
+import { createValueStore, type ValueStore } from '../lib/value-store'
 import { displayTitleForRelPath, libraryItemDisplayTitle, parseLibraryRelPath } from './useLibrary'
 
 /** Near-end threshold: drop saved resume so "finished" does not reopen mid-credits. */
@@ -280,9 +281,24 @@ export function usePlayback(
   const [floatingPlayerActive, setFloatingPlayerActive] = useState(false)
   const floatingPlayerActiveRef = useRef(false)
   /** Live timeline from floating `<video>` (main element stays paused at handoff time). */
-  const [floatingSync, setFloatingSync] = useState<FloatingPlayerSyncPayload | null>(null)
+  // A store, not state: syncs arrive every 250ms and only the transport bar needs to re-render.
+  const [floatingSyncStore] = useState<ValueStore<FloatingPlayerSyncPayload | null>>(() =>
+    createValueStore<FloatingPlayerSyncPayload | null>(null)
+  )
   /** Latest sync for skip-next resume flush (refs avoid stale closures in callbacks). */
   const floatingSyncRef = useRef<FloatingPlayerSyncPayload | null>(null)
+  const setFloatingSync = useCallback(
+    (
+      next:
+        | FloatingPlayerSyncPayload
+        | null
+        | ((prev: FloatingPlayerSyncPayload | null) => FloatingPlayerSyncPayload | null)
+    ) => {
+      floatingSyncStore.set(next)
+      floatingSyncRef.current = floatingSyncStore.get()
+    },
+    [floatingSyncStore]
+  )
   /** When true, ignore `resumePlaying` from the floating window (e.g. main Stop cleared playback). */
   const suppressFloatingResumeRef = useRef(false)
   /**
@@ -313,10 +329,6 @@ export function usePlayback(
   useEffect(() => {
     floatingPlayerActiveRef.current = floatingPlayerActive
   }, [floatingPlayerActive])
-
-  useEffect(() => {
-    floatingSyncRef.current = floatingSync
-  }, [floatingSync])
 
   /* Keep refs in sync */
   useEffect(() => { playlistRef.current = playlist }, [playlist])
@@ -476,6 +488,7 @@ export function usePlayback(
                   url,
                   currentTime: v.currentTime,
                   volume: v.volume,
+                  playbackRate: v.playbackRate,
                   playing: true,
                   displayTitle,
                   artworkUrl,
@@ -1094,6 +1107,7 @@ export function usePlayback(
           url,
           currentTime: v.currentTime,
           volume: v.volume,
+          playbackRate: v.playbackRate,
           playing: wasPlaying,
           displayTitle,
           artworkUrl,
@@ -1899,7 +1913,7 @@ export function usePlayback(
     floatingTogglePlay,
     documentPipActive,
     floatingPlayerActive,
-    floatingSync,
+    floatingSyncStore,
     onVideoEnded,
     onVideoError,
     onVideoTimeUpdate,

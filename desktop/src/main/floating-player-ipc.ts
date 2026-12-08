@@ -11,6 +11,7 @@ import { join } from 'path'
 import { fileURLToPath } from 'url'
 import {
   sanitizeMediaChapters,
+  sanitizePlaybackRate,
   type FloatingPlayerControlPayload,
   type FloatingPlayerOpenPayload,
   type FloatingPlayerSyncPayload
@@ -245,7 +246,8 @@ function toFloatingPlayerInitPayload(opts: FloatingPlayerOpenPayload): FloatingP
     playing: Boolean(opts.playing),
     displayTitle: opts.displayTitle,
     artworkUrl: opts.artworkUrl,
-    chapters
+    chapters,
+    playbackRate: sanitizePlaybackRate(opts.playbackRate)
   }
 }
 
@@ -260,7 +262,8 @@ function onFloatingSync(_e: IpcMainEvent, raw: unknown): void {
     const payload: FloatingPlayerSyncPayload = {
       currentTime: Math.max(0, t),
       duration: Math.max(0, d),
-      playing
+      playing,
+      playbackRate: sanitizePlaybackRate(p.playbackRate)
     }
     sendToMainRenderer('playback:floatingPlayerSync', payload)
     console.debug(LOG, 'floating-player:sync', {
@@ -437,6 +440,10 @@ function isFloatingControlPayload(raw: unknown): raw is FloatingPlayerControlPay
   if (a === 'seek') {
     const t = (raw as { currentTime?: unknown }).currentTime
     return typeof t === 'number' && Number.isFinite(t)
+  }
+  if (a === 'setRate') {
+    const r = (raw as { playbackRate?: unknown }).playbackRate
+    return typeof r === 'number' && Number.isFinite(r) && r > 0
   }
   return false
 }

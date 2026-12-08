@@ -239,6 +239,28 @@
         box-shadow: 0 2px 14px rgba(232, 168, 73, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.15);
       }
 
+      /* Speed dropdown: same chrome as the buttons. */
+      #rate {
+        font-family: 'JetBrains Mono', ui-monospace, monospace;
+        font-size: 11px;
+        padding: 7px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border-bright);
+        background: var(--surface-raised);
+        color: var(--text-secondary);
+        cursor: pointer;
+        outline: none;
+        color-scheme: dark;
+      }
+      #rate:hover,
+      #rate:focus-visible {
+        border-color: rgba(255, 255, 255, 0.16);
+        color: var(--text);
+      }
+      #rate.rate-changed {
+        color: var(--accent);
+      }
+
       /* Close button subtle danger tint on hover */
       #bClose:hover {
         border-color: rgba(232, 85, 85, 0.3);
@@ -265,6 +287,7 @@
         <button type="button" id="bBack" title="Seek back 10 seconds" aria-label="Seek back 10 seconds">&minus;10s</button>
         <button type="button" id="bPlay" title="Play / Pause (Space)" aria-label="Play">Play</button>
         <button type="button" id="bFwd" title="Seek forward 10 seconds" aria-label="Seek forward 10 seconds">+10s</button>
+        <select id="rate" title="Playback speed" aria-label="Playback speed"></select>
         <button type="button" id="bClose" title="Close" aria-label="Close player">Close</button>
       </div>
     </div>

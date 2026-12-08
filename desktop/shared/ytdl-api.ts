@@ -109,6 +109,8 @@ export type FloatingPlayerOpenPayload = {
    * menu from this list. Empty or omitted means a plain seek bar.
    */
   chapters?: MediaChapter[]
+  /** Speed multiplier the floating `<video>` starts at (see {@link PLAYBACK_RATES}). */
+  playbackRate?: number
   /**
    * Electron: hot-swap media in the existing floating `BrowserWindow` instead of closing and
    * creating a new one (keeps on-screen position). Ignored if no window exists; full open then.
@@ -120,6 +122,24 @@ export type FloatingPlayerOpenPayload = {
 const PIP_MAX_CHAPTERS = 500
 /** Ignore chapter starts past this; timescale mix-ups show up as multi-day offsets. */
 const PIP_MAX_CHAPTER_START_SEC = 48 * 60 * 60
+
+/** Speeds offered by the main-window and PiP speed dropdowns. */
+export const PLAYBACK_RATES: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+
+/** Snap any input to a supported speed; anything unusable becomes 1×. */
+export function sanitizePlaybackRate(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 1
+  let best = 1
+  for (const r of PLAYBACK_RATES) {
+    if (Math.abs(r - raw) < Math.abs(best - raw)) best = r
+  }
+  return best
+}
+
+/** Dropdown label, e.g. `1×`, `1.25×`. */
+export function formatPlaybackRate(rate: number): string {
+  return `${rate}×`
+}
 
 /**
  * Keep only finite, titled chapter rows.
@@ -166,6 +186,8 @@ export type FloatingPlayerSyncPayload = {
   currentTime: number
   duration: number
   playing: boolean
+  /** Current speed of the floating `<video>` (changes when the PiP dropdown is used). */
+  playbackRate: number
 }
 
 /** Main window → floating window: drive the PiP `<video>` (main element stays paused). */
@@ -174,6 +196,7 @@ export type FloatingPlayerControlPayload =
   | { action: 'play' }
   | { action: 'pause' }
   | { action: 'togglePlay' }
+  | { action: 'setRate'; playbackRate: number }
   /** Drop the PiP `<video>` src so Windows can unlink the file. */
   | { action: 'release' }
 

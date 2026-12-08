@@ -3,7 +3,12 @@ import type {
   FloatingPlayerOpenPayload,
   FloatingPlayerSyncPayload
 } from '../../shared/ytdl-api'
-import { sanitizeMediaChapters } from '../../shared/ytdl-api'
+import {
+  formatPlaybackRate,
+  PLAYBACK_RATES,
+  sanitizeMediaChapters,
+  sanitizePlaybackRate
+} from '../../shared/ytdl-api'
 import { mountPipChapterMenu, mountPipChapterScrubber } from './lib/pip-chapter-ui'
 
 /**
@@ -33,6 +38,7 @@ function bootFloatingPlayer(): void {
   const bFwdEl = document.getElementById('bFwd')
   const bCloseEl = document.getElementById('bClose')
   const chapterRowEl = document.getElementById('chapterRow')
+  const rateEl = document.getElementById('rate')
   const art = document.getElementById('art')
 
   if (!(videoEl instanceof HTMLVideoElement)) return
@@ -41,6 +47,7 @@ function bootFloatingPlayer(): void {
   if (!(bBackEl instanceof HTMLButtonElement) || !(bPlayEl instanceof HTMLButtonElement)) return
   if (!(bFwdEl instanceof HTMLButtonElement) || !(bCloseEl instanceof HTMLButtonElement)) return
   if (!(chapterRowEl instanceof HTMLElement)) return
+  if (!(rateEl instanceof HTMLSelectElement)) return
   if (!bridge) {
     console.error('[floating-player] preload bridge missing')
     return
@@ -55,6 +62,7 @@ function bootFloatingPlayer(): void {
   const bFwd: HTMLButtonElement = bFwdEl
   const bClose: HTMLButtonElement = bCloseEl
   const chapterRow: HTMLElement = chapterRowEl
+  const rateSelect: HTMLSelectElement = rateEl
   const api: FloatingPlayerBridge = bridge
   const artwork = art instanceof HTMLImageElement ? art : null
 
@@ -213,6 +221,31 @@ function bootFloatingPlayer(): void {
     console.log('[floating-player] togglePlayPause', { paused: v.paused })
   }
 
+  /** Speed dropdown. defaultPlaybackRate keeps the speed when `src` changes on hot-swap. */
+  for (const r of PLAYBACK_RATES) {
+    const opt = document.createElement('option')
+    opt.value = String(r)
+    opt.textContent = formatPlaybackRate(r)
+    rateSelect.appendChild(opt)
+  }
+  function applyPlaybackRate(raw: unknown): void {
+    const rate = sanitizePlaybackRate(raw)
+    v.defaultPlaybackRate = rate
+    v.playbackRate = rate
+    rateSelect.value = String(rate)
+    rateSelect.classList.toggle('rate-changed', rate !== 1)
+  }
+  applyPlaybackRate(1)
+  rateSelect.addEventListener('change', () => {
+    applyPlaybackRate(Number.parseFloat(rateSelect.value))
+    console.info('[floating-player] speed changed in PiP', { rate: v.playbackRate })
+    sendProgressSync(true)
+  })
+  v.addEventListener('ratechange', () => {
+    rateSelect.value = String(sanitizePlaybackRate(v.playbackRate))
+    rateSelect.classList.toggle('rate-changed', v.playbackRate !== 1)
+  })
+
   /** Push timeline to main window (main <video> is frozen while this window plays). */
   const syncThrottleMs = 250
   let lastSyncSent = 0
@@ -224,7 +257,8 @@ function bootFloatingPlayer(): void {
     api.syncProgress({
       currentTime: v.currentTime,
       duration: dur > 0 && !Number.isNaN(dur) ? dur : 0,
-      playing: !v.paused
+      playing: !v.paused,
+      playbackRate: v.playbackRate
     })
   }
 
@@ -258,6 +292,11 @@ function bootFloatingPlayer(): void {
     }
     if (cmd.action === 'togglePlay') {
       togglePlayPause()
+      return
+    }
+    if (cmd.action === 'setRate') {
+      applyPlaybackRate(cmd.playbackRate)
+      sendProgressSync(true)
       return
     }
     if (cmd.action === 'release') {
@@ -299,6 +338,7 @@ function bootFloatingPlayer(): void {
     chapterMenu.setChapters(nextChapters)
 
     v.volume = typeof p.volume === 'number' ? p.volume : 1
+    applyPlaybackRate(p.playbackRate)
     v.poster = typeof p.artworkUrl === 'string' ? p.artworkUrl : ''
 
     function syncArtworkLayer(): void {
@@ -346,6 +386,8 @@ function bootFloatingPlayer(): void {
       } catch (e) {
         console.warn('[floating-player] seek after metadata', e)
       }
+      // Some loads reset playbackRate to default before metadata; reassert it.
+      v.playbackRate = v.defaultPlaybackRate
       if (p.playing) void v.play().catch((e: unknown) => console.warn('[floating-player] play', e))
       else v.pause()
       updatePlayLabel()
