@@ -249,6 +249,8 @@ function bootFloatingPlayer(): void {
   /** Push timeline to main window (main <video> is frozen while this window plays). */
   const syncThrottleMs = 250
   let lastSyncSent = 0
+  /** Library path of the loaded file; echoed so main can drop syncs from the previous track. */
+  let currentRelPath: string | null = null
   function sendProgressSync(force: boolean): void {
     const now = Date.now()
     if (!force && now - lastSyncSent < syncThrottleMs) return
@@ -258,7 +260,8 @@ function bootFloatingPlayer(): void {
       currentTime: v.currentTime,
       duration: dur > 0 && !Number.isNaN(dur) ? dur : 0,
       playing: !v.paused,
-      playbackRate: v.playbackRate
+      playbackRate: v.playbackRate,
+      relPath: currentRelPath
     })
   }
 
@@ -322,6 +325,7 @@ function bootFloatingPlayer(): void {
         ? p.displayTitle.trim()
         : 'Picture in picture'
     document.title = docTitle
+    currentRelPath = typeof p.relPath === 'string' && p.relPath ? p.relPath : null
     const nextChapters = sanitizeMediaChapters(p.chapters)
     console.log('[floating-player] init / hot-swap', {
       urlLen: p && p.url ? p.url.length : 0,

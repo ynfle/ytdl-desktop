@@ -116,6 +116,11 @@ export type FloatingPlayerOpenPayload = {
    * creating a new one (keeps on-screen position). Ignored if no window exists; full open then.
    */
   reuseExisting?: boolean
+  /**
+   * Library path of this file. The main process saves the PiP position under it, so the
+   * resume spot survives even if the main window's renderer hangs or crashes.
+   */
+  relPath?: string | null
 }
 
 /** Drop malformed chapter rows before they are sent to a PiP window. */
@@ -188,6 +193,8 @@ export type FloatingPlayerSyncPayload = {
   playing: boolean
   /** Current speed of the floating `<video>` (changes when the PiP dropdown is used). */
   playbackRate: number
+  /** Echo of the `relPath` from the init this progress belongs to (drops late syncs after a hot-swap). */
+  relPath?: string | null
 }
 
 /** Main window → floating window: drive the PiP `<video>` (main element stays paused). */
