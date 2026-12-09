@@ -107,6 +107,7 @@ export default function App(): React.ReactElement {
       freshHydrate: boolean
       snapshot?: PlaybackSpotSnapshot
       positionsOnly?: boolean
+      reconcileSession?: boolean
     }) => {
       const valid = new Set(result.videos.map((v) => v.relPath))
       if (result.freshHydrate && result.snapshot) {
@@ -114,8 +115,9 @@ export default function App(): React.ReactElement {
       } else if (result.positionsOnly && result.snapshot) {
         playback.mergePositionsFromSnapshot(result.snapshot, valid)
       }
+      if (result.reconcileSession) playback.reconcileRestoredSession(valid)
     },
-    [playback.restoreFromSnapshot, playback.mergePositionsFromSnapshot]
+    [playback.restoreFromSnapshot, playback.mergePositionsFromSnapshot, playback.reconcileRestoredSession]
   )
 
   /**
@@ -125,6 +127,8 @@ export default function App(): React.ReactElement {
    * after refreshLibrary already marked the root hydrated, which would skip restore entirely.
    */
   useEffect(() => {
+    if (!dataDir) return
+    void lib.restorePlaybackBeforeScan(playback.restoreFromSnapshot)
     const run = async (): Promise<void> => {
       const result = await lib.refreshLibrary()
       applyLibraryScanResult(result)

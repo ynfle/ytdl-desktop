@@ -336,7 +336,10 @@ export function usePlayback(
 
   /** Restore session from a hydrated snapshot (called once per data-root). */
   const restoreFromSnapshot = useCallback(
-    (snapshot: PlaybackSpotSnapshot, validPaths: Set<string>) => {
+    (snapshot: PlaybackSpotSnapshot, validPaths = new Set([
+      ...snapshot.session.playlist,
+      ...Object.keys(snapshot.positions)
+    ])) => {
       const { playlist: pl, cursor: cur, currentRel: cr } = reconcilePlaylist(
         snapshot.session.playlist,
         snapshot.session.cursor,
@@ -365,6 +368,11 @@ export function usePlayback(
       setExplicitStartIndex(nextEs)
       setCurrentRel(cr)
       setPlaying(false)
+      // The scan can finish before React commits this restore; reconciliation needs the new session.
+      playlistRef.current = pl
+      cursorRef.current = cur
+      explicitStartIndexRef.current = nextEs
+      currentRelRef.current = cr
       console.log('[usePlayback] restored session from snapshot', {
         positionKeys: Object.keys(positionsRef.current).length,
         explicitStartIndex: nextEs
@@ -373,6 +381,28 @@ export function usePlayback(
     },
     [appendLog]
   )
+
+  /** Prune the early-restored queue after scanning, keeping the active video and timeline intact. */
+  const reconcileRestoredSession = useCallback((validPaths: Set<string>) => {
+    const previous = playlistRef.current
+    const next = reconcilePlaylist(previous, cursorRef.current, validPaths)
+    const boundary = previous.slice(0, explicitStartIndexRef.current)
+      .filter((rel) => validPaths.has(rel)).length
+    playlistRef.current = next.playlist
+    cursorRef.current = next.cursor
+    explicitStartIndexRef.current = boundary
+    setPlaylist(next.playlist)
+    setCursor(next.cursor)
+    setExplicitStartIndex(boundary)
+    if (next.currentRel !== currentRelRef.current) {
+      currentRelRef.current = next.currentRel
+      setCurrentRel(next.currentRel)
+      if (!next.currentRel) setPlaying(false)
+    }
+    positionsRef.current = Object.fromEntries(
+      Object.entries(positionsRef.current).filter(([rel]) => validPaths.has(rel))
+    )
+  }, [])
 
   /**
    * Merge resume times from disk into memory without replacing queue/session.
@@ -1881,6 +1911,7 @@ export function usePlayback(
     queueDrawerMode,
     upcomingTransportCount,
     restoreFromSnapshot,
+    reconcileRestoredSession,
     mergePositionsFromSnapshot,
     addToQueue,
     removeFromPlaylistIndex,
