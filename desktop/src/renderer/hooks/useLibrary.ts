@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ChannelInfoRow, LibraryVideo, PodcastInfoRow } from '../../../shared/ytdl-api'
+import type { ChannelInfoRow, LibraryVideo, PlaybackSpotSnapshot, PodcastInfoRow } from '../../../shared/ytdl-api'
 import { humanizeRestrictFilename } from '../../../shared/humanize-restrict-filename'
 
 /* ── Helpers ── */
@@ -167,10 +167,39 @@ export function useLibrary(
   const [scanError, setScanError] = useState<string | null>(null)
   /** Tracks which data root has been hydrated (one-shot per root). */
   const hydratedDataRootRef = useRef<string | null>(null)
+  const hydrateGenerationRef = useRef(0)
+  const earlyRestorePendingRef = useRef(false)
   /** After first successful hydrate, allow patch writes. */
   const allowSpotSaveRef = useRef(false)
 
+  /** Restore the last video independently of the potentially slow metadata scan. */
+  const restorePlaybackBeforeScan = useCallback(async (
+    restore: (snapshot: PlaybackSpotSnapshot) => void
+  ) => {
+    const generation = hydrateGenerationRef.current
+    try {
+      const root = await window.ytdl.getDataDir()
+      const spot = await window.ytdl.loadPlaybackSpot()
+      if (!spot.ok || !spot.snapshot) return
+      const { playlist, cursor } = spot.snapshot.session
+      const rel = playlist[cursor]
+      if (!rel) return
+      // This checks just the previous file, without scanning its siblings or reading metadata.
+      const media = await window.ytdl.mediaUrl(rel)
+      if (!media.ok || !media.url || generation !== hydrateGenerationRef.current) return
+      // A faster scan or another startup request may already have restored this root.
+      if (hydratedDataRootRef.current === root) return
+      hydratedDataRootRef.current = root
+      earlyRestorePendingRef.current = true
+      allowSpotSaveRef.current = true
+      restore(spot.snapshot)
+    } catch (err) {
+      console.warn('[useLibrary] early playback restore failed; falling back to scan', err)
+    }
+  }, [])
+
   const refreshLibrary = useCallback(async () => {
+    const generation = hydrateGenerationRef.current
     console.log('[useLibrary] scanning library')
     setScanning(true)
     let r: Awaited<ReturnType<typeof window.ytdl.scanLibrary>>
@@ -179,6 +208,9 @@ export function useLibrary(
     } finally {
       // Clear the spinner whether the scan succeeded, failed, or the IPC threw.
       setScanning(false)
+    }
+    if (generation !== hydrateGenerationRef.current) {
+      return { videos: [] as LibraryVideo[], freshHydrate: false }
     }
     if (!r.ok) {
       const errMsg = r.error ?? 'unknown error'
@@ -194,20 +226,31 @@ export function useLibrary(
     appendLog(`[ui] library: ${videos.length} media files\n`)
 
     const root = await window.ytdl.getDataDir()
+    if (generation !== hydrateGenerationRef.current) {
+      return { videos, freshHydrate: false }
+    }
     if (hydratedDataRootRef.current === root) {
       allowSpotSaveRef.current = true
       // Re-load spot from disk so resume positions stay in sync (e.g. React Strict Mode can skip
       // the first restoreFromSnapshot while this ref is already marked hydrated).
       const spotAgain = await window.ytdl.loadPlaybackSpot()
+      if (generation !== hydrateGenerationRef.current) {
+        return { videos, freshHydrate: false }
+      }
+      const reconcileSession = earlyRestorePendingRef.current
+      earlyRestorePendingRef.current = false
       if (spotAgain.ok && spotAgain.snapshot) {
         console.log('[useLibrary] same root: reloading playback spot for position merge')
-        return { videos, freshHydrate: false, snapshot: spotAgain.snapshot, positionsOnly: true }
+        return { videos, freshHydrate: false, snapshot: spotAgain.snapshot, positionsOnly: true, reconcileSession }
       }
-      return { videos, freshHydrate: false }
+      return { videos, freshHydrate: false, reconcileSession }
     }
     hydratedDataRootRef.current = root
     console.log(`[useLibrary] hydrating playback spot for root: ${root}`)
     const spot = await window.ytdl.loadPlaybackSpot()
+    if (generation !== hydrateGenerationRef.current) {
+      return { videos, freshHydrate: false }
+    }
     if (!spot.ok || !spot.snapshot) {
       appendLog(`[ui] playback spot: ${spot.error ?? 'load failed'}\n`)
       allowSpotSaveRef.current = true
@@ -224,7 +267,9 @@ export function useLibrary(
 
   /** Reset hydrate flag when user picks a new data dir. */
   const resetHydrate = useCallback(() => {
+    hydrateGenerationRef.current += 1
     hydratedDataRootRef.current = null
+    earlyRestorePendingRef.current = false
     allowSpotSaveRef.current = false
   }, [])
 
@@ -239,6 +284,7 @@ export function useLibrary(
     setLibrary,
     libraryGroups,
     refreshLibrary,
+    restorePlaybackBeforeScan,
     /** True while a scan runs (initially true until the first scan settles). */
     scanning,
     /** Last scan failure, or null after a successful scan. */
