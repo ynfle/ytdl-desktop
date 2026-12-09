@@ -7,7 +7,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents
 } from 'electron'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import {
   sanitizeMediaChapters,
@@ -17,8 +17,10 @@ import {
 } from '../../shared/ytdl-api'
 import { getAppWindowIcon } from './app-icon'
 import { state } from './app-state'
+import { getDataDir } from './config-store'
 import { LOG } from './constants'
 import { getMediaAuth, isAllowedFloatingMediaUrl } from './media-server'
+import { patchPlaybackSpot } from './playback-spot-cache'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -34,6 +36,50 @@ const FLOATING_BOUNDS_DEBOUNCE_MS = 120
 const FLOATING_CORNER_MARGIN = 24
 
 let floatingBoundsDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Same thresholds as the renderer (`usePlayback.ts`): skip tiny times, clear near the end. */
+const RESUME_MIN_SEC = 0.5
+const RESUME_MAX_FRACTION = 0.95
+/** Throttle for main-process resume writes while PiP plays. */
+const FLOATING_SPOT_SAVE_INTERVAL_MS = 1000
+
+/** Library path loaded in the floating window (from the last open / hot-swap). */
+let floatingRelPath: string | null = null
+let floatingDuration = 0
+let lastFloatingSpotSaveAt = 0
+
+/**
+ * Save the PiP position from the main process. The main window's renderer also saves it, but
+ * if that renderer hangs or crashes (white window) its saves stop while PiP keeps playing.
+ */
+function saveFloatingSpot(force: boolean): void {
+  const rel = floatingRelPath
+  if (!rel) return
+  const now = Date.now()
+  if (!force && now - lastFloatingSpotSaveAt < FLOATING_SPOT_SAVE_INTERVAL_MS) return
+  const t = state.lastFloatingPlayerReportedTime
+  if (!Number.isFinite(t) || t < RESUME_MIN_SEC) return
+  lastFloatingSpotSaveAt = now
+  let root: string
+  try {
+    root = resolve(getDataDir())
+  } catch (e) {
+    console.warn(LOG, 'saveFloatingSpot: no data dir', e)
+    return
+  }
+  const d = floatingDuration
+  const nearEnd = d > 0 && t >= d * RESUME_MAX_FRACTION
+  void patchPlaybackSpot(root, {
+    positionUpdates: { [rel]: nearEnd ? null : { currentTime: t } }
+  })
+  console.debug(LOG, 'floating player: saved resume spot', { rel, t, nearEnd, force })
+}
+
+function setFloatingTrack(opts: FloatingPlayerOpenPayload): void {
+  floatingRelPath = typeof opts.relPath === 'string' && opts.relPath ? opts.relPath : null
+  floatingDuration = 0
+  lastFloatingSpotSaveAt = 0
+}
 
 /**
  * First PiP open in a session (no remembered position): toward the bottom-right of the display
@@ -201,6 +247,7 @@ function onFloatingClosing(_e: IpcMainEvent, t: unknown): void {
   const n = typeof t === 'number' ? t : Number(t)
   state.lastFloatingPlayerReportedTime = Number.isFinite(n) ? n : 0
   console.info(LOG, 'floating-player:closing', { t: state.lastFloatingPlayerReportedTime })
+  saveFloatingSpot(true)
 }
 
 function onFloatingEnded(): void {
@@ -239,6 +286,7 @@ function toFloatingPlayerInitPayload(opts: FloatingPlayerOpenPayload): FloatingP
   })
   return {
     url: opts.url,
+    relPath: typeof opts.relPath === 'string' && opts.relPath ? opts.relPath : null,
     currentTime:
       typeof opts.currentTime === 'number' && Number.isFinite(opts.currentTime) ? opts.currentTime : 0,
     volume: typeof opts.volume === 'number' && Number.isFinite(opts.volume) ? opts.volume : 1,
@@ -255,13 +303,23 @@ function onFloatingSync(_e: IpcMainEvent, raw: unknown): void {
     const t = typeof p.currentTime === 'number' && Number.isFinite(p.currentTime) ? p.currentTime : 0
     const d = typeof p.duration === 'number' && Number.isFinite(p.duration) ? p.duration : 0
     const playing = Boolean(p.playing)
+    const syncRel = typeof p.relPath === 'string' && p.relPath ? p.relPath : null
+    // A sync sent before the PiP page got the hot-swap init still carries the old file's path.
+    if (floatingRelPath && syncRel !== floatingRelPath) {
+      console.debug(LOG, 'floating-player:sync from previous track ignored', { syncRel, floatingRelPath })
+      return
+    }
     if (t >= 0) state.lastFloatingPlayerReportedTime = t
     state.floatingPlayerResumePlaying = playing
+    if (d > 0) floatingDuration = d
     const payload: FloatingPlayerSyncPayload = {
       currentTime: Math.max(0, t),
       duration: Math.max(0, d),
-      playing
+      playing,
+      relPath: syncRel
     }
+    // Paused: write now so a quit or renderer crash keeps the exact spot.
+    saveFloatingSpot(!playing)
     sendToMainRenderer('playback:floatingPlayerSync', payload)
     console.debug(LOG, 'floating-player:sync', {
       t: payload.currentTime,
@@ -308,6 +366,8 @@ async function handleOpenFloatingPlayer(
     }
     const win = state.floatingPlayerWindow
     if (win && !win.isDestroyed() && opts.reuseExisting) {
+      // The renderer already saved (or cleared) the outgoing file before asking for the swap.
+      setFloatingTrack(opts)
       state.floatingPlayerResumePlaying = Boolean(opts.playing)
       const ct = opts.currentTime
       state.lastFloatingPlayerReportedTime =
@@ -333,9 +393,11 @@ async function handleOpenFloatingPlayer(
       state.floatingPlayerCloseReason = 'replace'
       state.floatingPlayerSkipNextClosedNotify = true
       persistFloatingPlayerBoundsFromWindow(win)
+      saveFloatingSpot(true)
       win.close()
       state.floatingPlayerWindow = null
     }
+    setFloatingTrack(opts)
     state.floatingPlayerResumePlaying = Boolean(opts.playing)
     state.lastFloatingPlayerReportedTime =
       typeof opts.currentTime === 'number' && Number.isFinite(opts.currentTime) ? opts.currentTime : 0
@@ -375,12 +437,19 @@ async function handleOpenFloatingPlayer(
     })
     console.info(LOG, 'floating player window geometry', geom)
 
-    state.floatingPlayerWindow.on('closed', () => {
+    const thisWin = state.floatingPlayerWindow
+    thisWin.on('closed', () => {
       const reason = state.floatingPlayerCloseReason
       const skipNotify = state.floatingPlayerSkipNextClosedNotify
       if (skipNotify) state.floatingPlayerSkipNextClosedNotify = false
-      console.info(LOG, 'floating player closed', { reason, skipNotify })
-      state.floatingPlayerWindow = null
+      // A replaced window closes after its successor exists; leave the new window's state alone.
+      const isCurrent = state.floatingPlayerWindow === thisWin || state.floatingPlayerWindow === null
+      console.info(LOG, 'floating player closed', { reason, skipNotify, isCurrent })
+      if (isCurrent) {
+        state.floatingPlayerWindow = null
+        saveFloatingSpot(true)
+        floatingRelPath = null
+      }
       if (skipNotify) {
         state.floatingPlayerCloseReason = 'user'
         return
@@ -481,6 +550,8 @@ export function closeFloatingPlayerBecauseMainWindowClosed(): void {
     state.floatingPlayerSkipNextClosedNotify = true
     state.floatingPlayerCloseReason = 'user'
     persistFloatingPlayerBoundsFromWindow(win)
+    // `destroy()` skips the page's `beforeunload`, so its final `closing` time never arrives.
+    saveFloatingSpot(true)
     try {
       win.destroy()
     } catch (e) {
@@ -501,6 +572,30 @@ export function closeFloatingPlayerBecauseMainWindowClosed(): void {
       console.warn(LOG, 'leftover BrowserWindow destroy failed', e)
     }
   }
+}
+
+/**
+ * The main window's renderer died and is about to reload. The fresh page has no record of the
+ * PiP window, so its controls and resume saves would be out of step with it. Save the spot and
+ * close PiP; the reloaded page restores the session and resumes from that spot.
+ */
+export function closeFloatingPlayerAfterMainRendererLoss(): void {
+  const win = state.floatingPlayerWindow
+  if (!win || win.isDestroyed()) return
+  console.warn(LOG, 'main renderer lost: saving PiP spot and closing PiP', {
+    rel: floatingRelPath,
+    t: state.lastFloatingPlayerReportedTime
+  })
+  saveFloatingSpot(true)
+  state.floatingPlayerSkipNextClosedNotify = true
+  state.floatingPlayerCloseReason = 'user'
+  persistFloatingPlayerBoundsFromWindow(win)
+  try {
+    win.destroy()
+  } catch (e) {
+    console.warn(LOG, 'closeFloatingPlayerAfterMainRendererLoss: destroy failed', e)
+  }
+  state.floatingPlayerWindow = null
 }
 
 async function handleCloseFloatingPlayer(): Promise<void> {

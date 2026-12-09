@@ -6,6 +6,7 @@ import { LOG } from './constants'
 import { state } from './app-state'
 import {
   bindFloatingPlayerInvokeToWebContents,
+  closeFloatingPlayerAfterMainRendererLoss,
   closeFloatingPlayerBecauseMainWindowClosed
 } from './floating-player-ipc'
 
@@ -59,6 +60,24 @@ export function createWindow(): void {
   wc.on('did-finish-load', () => {
     console.info(LOG, 'main window did-finish-load: rebind floating-player invoke')
     bindFloatingPlayerInvokeToWebContents(wc)
+  })
+
+  // A dead renderer leaves a blank white window while PiP (its own process) keeps playing.
+  // Reload so the UI comes back; PiP is closed first with its position saved.
+  wc.on('render-process-gone', (_e, details) => {
+    console.error(LOG, 'main window renderer gone', details)
+    if (state.isShuttingDown || details.reason === 'clean-exit') return
+    closeFloatingPlayerAfterMainRendererLoss()
+    const main = state.mainWindow
+    if (!main || main.isDestroyed() || main.webContents.isDestroyed()) return
+    console.warn(LOG, 'reloading main window after renderer loss')
+    main.webContents.reload()
+  })
+  wc.on('unresponsive', () => {
+    console.warn(LOG, 'main window renderer unresponsive')
+  })
+  wc.on('responsive', () => {
+    console.info(LOG, 'main window renderer responsive again')
   })
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']

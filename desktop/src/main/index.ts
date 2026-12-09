@@ -37,6 +37,11 @@ if (!gotSingleInstanceLock) {
     app.quit()
   })
 
+  // GPU crashes can also leave a window blank; log them so a white screen can be traced.
+  app.on('child-process-gone', (_e, details) => {
+    console.error(LOG, 'child process gone', details)
+  })
+
   app.on('before-quit', () => {
     console.info(LOG, 'before-quit: destroy floating PiP and stop media server')
     state.isShuttingDown = true

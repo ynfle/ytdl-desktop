@@ -480,7 +480,8 @@ export function usePlayback(
                   displayTitle,
                   artworkUrl,
                   chapters,
-                  reuseExisting: true
+                  reuseExisting: true,
+                  relPath
                 })
                 if (!openR || typeof openR !== 'object' || !('ok' in openR) || !openR.ok) {
                   const err =
@@ -534,6 +535,23 @@ export function usePlayback(
   }, [activePlaylistRel, playRel])
 
   /* ── Position persistence helpers ── */
+
+  /**
+   * Time and duration of whichever element is actually playing. While floating PiP is open the
+   * main `<video>` sits paused at the handoff time, so saving its time would overwrite the real
+   * spot with an old one (e.g. when the main window is minimized or closed).
+   */
+  const readActiveSpot = useCallback((): { currentTime: number; duration: number } | null => {
+    if (floatingPlayerActiveRef.current) {
+      const sync = floatingSyncRef.current
+      if (!sync) return null
+      return { currentTime: sync.currentTime, duration: sync.duration }
+    }
+    const v = videoRef.current
+    if (!v) return null
+    const d = v.duration
+    return { currentTime: v.currentTime, duration: d > 0 && Number.isFinite(d) ? d : 0 }
+  }, [])
 
   const flushPositionNow = useCallback((rel: string, t: number) => {
     if (!allowSpotSaveRef.current || t < 0.5) return
@@ -684,27 +702,25 @@ export function usePlayback(
   useEffect(() => {
     const onVis = (): void => {
       if (document.visibilityState !== 'hidden') return
-      const v = videoRef.current
       const rel = currentRelRef.current
-      if (!v || !rel || !allowSpotSaveRef.current) return
-      const dur = v.duration
-      if (dur > 0 && !Number.isNaN(dur) && v.currentTime >= dur * RESUME_MAX_FRACTION) return
-      console.log('[usePlayback] visibility hidden → flush resume position', { rel, t: v.currentTime })
-      flushPositionNow(rel, v.currentTime)
+      const spot = readActiveSpot()
+      if (!spot || !rel || !allowSpotSaveRef.current) return
+      if (spot.duration > 0 && spot.currentTime >= spot.duration * RESUME_MAX_FRACTION) return
+      console.log('[usePlayback] visibility hidden → flush resume position', { rel, t: spot.currentTime })
+      flushPositionNow(rel, spot.currentTime)
     }
     document.addEventListener('visibilitychange', onVis)
     return () => document.removeEventListener('visibilitychange', onVis)
-  }, [flushPositionNow, allowSpotSaveRef])
+  }, [flushPositionNow, allowSpotSaveRef, readActiveSpot])
 
   /** Flush before reload/close so debounced saves are not lost (best-effort; IPC is async). */
   useEffect(() => {
     const onLeave = (): void => {
-      const v = videoRef.current
       const rel = currentRelRef.current
-      if (!v || !rel || !allowSpotSaveRef.current) return
-      const dur = v.duration
-      if (dur > 0 && !Number.isNaN(dur) && v.currentTime >= dur * RESUME_MAX_FRACTION) return
-      const t = v.currentTime
+      const spot = readActiveSpot()
+      if (!spot || !rel || !allowSpotSaveRef.current) return
+      if (spot.duration > 0 && spot.currentTime >= spot.duration * RESUME_MAX_FRACTION) return
+      const t = spot.currentTime
       if (t < 0.5) return
       console.log('[usePlayback] pagehide/beforeunload → flush resume position', { rel, t })
       flushPositionNow(rel, t)
@@ -715,7 +731,7 @@ export function usePlayback(
       window.removeEventListener('pagehide', onLeave)
       window.removeEventListener('beforeunload', onLeave)
     }
-  }, [flushPositionNow, allowSpotSaveRef])
+  }, [flushPositionNow, allowSpotSaveRef, readActiveSpot])
 
   /** Persist session state changes (debounced). */
   useEffect(() => {
@@ -1097,7 +1113,8 @@ export function usePlayback(
           playing: wasPlaying,
           displayTitle,
           artworkUrl,
-          chapters
+          chapters,
+          relPath: rel
         })
         if (!r || typeof r !== 'object' || !('ok' in r) || !r.ok) {
           const err =
@@ -1470,6 +1487,10 @@ export function usePlayback(
     const off = window.ytdl.onFloatingPlayerSync((p) => {
       if (!floatingPlayerActiveRef.current) {
         console.debug('[usePlayback] floating sync ignored (no active window)')
+        return
+      }
+      if (p.relPath && p.relPath !== currentRelRef.current) {
+        console.debug('[usePlayback] floating sync ignored (other file)', { syncRel: p.relPath })
         return
       }
       console.log('[usePlayback] floating player sync', {
